@@ -169,72 +169,129 @@ func (fb *FrameBuffer) FillTriangle(v0, v1, v2 rasterVertex, texture *Texture, l
 
 	// Precompute common values for barycentric coordinates denominator
 	// (x1-x0)*(y2-y0) - (y1-y0)*(x2-x0) is twice the signed area of triangle v0v1v2
+	// Precompute common values for barycentric coordinates denominator
+	// (x1-x0)*(y2-y0) - (y1-y0)*(x2-x0) is twice the signed area of triangle v0v1v2
 	denom := (fx1-fx0)*(fy2-fy0) - (fy1-fy0)*(fx2-fx0)
 	if denom == 0 {
 		return // Degenerate triangle
 	}
+	invDenom := 1.0 / denom
+
+	// Barycentric coordinates at minX, minY
+	// alpha = ((fx1-px)*(fy2-py) - (fy1-py)*(fx2-px)) / denom
+	// beta  = ((fx2-px)*(fy0-py) - (fy2-py)*(fx0-px)) / denom
+
+	// Gradients (change per X and Y step)
+	// alpha = ( (fx1-x)*(fy2-y) - (fy1-y)*(fx2-x) ) / denom
+	//       = ( fx1*fy2 - fx1*y - x*fy2 + x*y - (fy1*fx2 - fy1*x - y*fx2 + y*x) ) / denom
+	//       = ( ... - x*fy2 + fy1*x ... ) / denom
+	// dAlpha/dx = (fy1 - fy2) / denom
+	// dAlpha/dy = (fx2 - fx1) / denom
+
+	dAlphaDx := (fy1 - fy2) * invDenom
+	dAlphaDy := (fx2 - fx1) * invDenom
+
+	dBetaDx := (fy2 - fy0) * invDenom
+	dBetaDy := (fx0 - fx2) * invDenom
+
+	dGammaDx := (fy0 - fy1) * invDenom
+	dGammaDy := (fx1 - fx0) * invDenom
+
+	// Initial values at (minX, minY)
+	// Use 0.5 offset for pixel center
+	startX := float32(minX) + 0.5
+	startY := float32(minY) + 0.5
+
+	alphaStart := ((fx1-startX)*(fy2-startY) - (fy1-startY)*(fx2-startX)) * invDenom
+	betaStart := ((fx2-startX)*(fy0-startY) - (fy2-startY)*(fx0-startX)) * invDenom
+	gammaStart := 1.0 - alphaStart - betaStart
+
+	width := fb.Width
+	depthBuffer := fb.DepthBuffer
+	pix := fb.Pix
 
 	for y := minY; y <= maxY; y++ {
+		alpha := alphaStart
+		beta := betaStart
+		gamma := gammaStart
+
+		// Index in depth buffer and pixel buffer
+		idx := y*width + minX
+		pixIdx := idx * 4
+
 		for x := minX; x <= maxX; x++ {
-			// Sample at pixel center
-			px, py := float32(x)+0.5, float32(y)+0.5
-
-			// Calculate barycentric coordinates (alpha, beta, gamma)
-			alpha := ((fx1-px)*(fy2-py) - (fy1-py)*(fx2-px)) / denom
-			beta := ((fx2-px)*(fy0-py) - (fy2-py)*(fx0-px)) / denom
-			gamma := 1.0 - alpha - beta // Since alpha + beta + gamma = 1
-
 			if alpha >= 0 && beta >= 0 && gamma >= 0 {
-				// Interpolate 1/W for perspective correction
+				// Interpolate 1/W
 				oneOverW := alpha*v0.OneOverW + beta*v1.OneOverW + gamma*v2.OneOverW
 				w := 1.0 / oneOverW
 
-				// Interpolate depth (perspective-correct)
-				// The depth value is already in NDC space [-1, 1], so we can interpolate it
-				// just like other attributes.
+				// Interpolate depth
 				depth := (alpha*v0.Depth*v0.OneOverW + beta*v1.Depth*v1.OneOverW + gamma*v2.Depth*v2.OneOverW) * w
 
-				// Interpolate color components (perspective-correct)
-				r := (alpha*float32(v0.Color.R)*v0.OneOverW + beta*float32(v1.Color.R)*v1.OneOverW + gamma*float32(v2.Color.R)*v2.OneOverW) * w
-				g := (alpha*float32(v0.Color.G)*v0.OneOverW + beta*float32(v1.Color.G)*v1.OneOverW + gamma*float32(v2.Color.G)*v2.OneOverW) * w
-				b := (alpha*float32(v0.Color.B)*v0.OneOverW + beta*float32(v1.Color.B)*v1.OneOverW + gamma*float32(v2.Color.B)*v2.OneOverW) * w
-				a := (alpha*float32(v0.Color.A)*v0.OneOverW + beta*float32(v1.Color.A)*v1.OneOverW + gamma*float32(v2.Color.A)*v2.OneOverW) * w
+				// Depth test
+				if depth < depthBuffer[idx] {
+					depthBuffer[idx] = depth
 
-				// Base color from vertex colors
-				finalColor := color.RGBA{byte(r), byte(g), byte(b), byte(a)}
+					// Interpolate color
+					r := (alpha*float32(v0.Color.R)*v0.OneOverW + beta*float32(v1.Color.R)*v1.OneOverW + gamma*float32(v2.Color.R)*v2.OneOverW) * w
+					g := (alpha*float32(v0.Color.G)*v0.OneOverW + beta*float32(v1.Color.G)*v1.OneOverW + gamma*float32(v2.Color.G)*v2.OneOverW) * w
+					b := (alpha*float32(v0.Color.B)*v0.OneOverW + beta*float32(v1.Color.B)*v1.OneOverW + gamma*float32(v2.Color.B)*v2.OneOverW) * w
+					a := (alpha*float32(v0.Color.A)*v0.OneOverW + beta*float32(v1.Color.A)*v1.OneOverW + gamma*float32(v2.Color.A)*v2.OneOverW) * w
 
-				// Interpolate texture coordinates (perspective-correct)
-				u := (alpha*v0.TexCoord.X()*v0.OneOverW + beta*v1.TexCoord.X()*v1.OneOverW + gamma*v2.TexCoord.X()*v2.OneOverW) * w
-				v := (alpha*v0.TexCoord.Y()*v0.OneOverW + beta*v1.TexCoord.Y()*v1.OneOverW + gamma*v2.TexCoord.Y()*v2.OneOverW) * w
+					finalR := byte(r)
+					finalG := byte(g)
+					finalB := byte(b)
+					finalA := byte(a)
 
-				if texture != nil {
-					// Sample texture
-					texColor := texture.Sample(u, v)
+					if texture != nil {
+						u := (alpha*v0.TexCoord.X()*v0.OneOverW + beta*v1.TexCoord.X()*v1.OneOverW + gamma*v2.TexCoord.X()*v2.OneOverW) * w
+						v := (alpha*v0.TexCoord.Y()*v0.OneOverW + beta*v1.TexCoord.Y()*v1.OneOverW + gamma*v2.TexCoord.Y()*v2.OneOverW) * w
 
-					// Modulate texture color with vertex color
-					finalColor.R = byte(float32(finalColor.R) / 255 * float32(texColor.R))
-					finalColor.G = byte(float32(finalColor.G) / 255 * float32(texColor.G))
-					finalColor.B = byte(float32(finalColor.B) / 255 * float32(texColor.B))
-					finalColor.A = byte(float32(finalColor.A) / 255 * float32(texColor.A))
+						texColor := texture.Sample(u, v)
+
+						finalR = byte(float32(finalR) / 255 * float32(texColor.R))
+						finalG = byte(float32(finalG) / 255 * float32(texColor.G))
+						finalB = byte(float32(finalB) / 255 * float32(texColor.B))
+						finalA = byte(float32(finalA) / 255 * float32(texColor.A))
+					}
+
+					// Lighting (simplified for optimization step - full lighting requires normal interpolation)
+					// The original code interpolated Normal and WorldPos and called CalculateLighting.
+					// We should keep that if we want to maintain functionality.
+					// Optimization: Only do this if lights are present?
+					// The benchmark setup passes nil lights, so let's keep it correct but maybe optimize later.
+					// For now, let's restore the full logic but inlined.
+
+					nx := (alpha*v0.Normal.X()*v0.OneOverW + beta*v1.Normal.X()*v1.OneOverW + gamma*v2.Normal.X()*v2.OneOverW) * w
+					ny := (alpha*v0.Normal.Y()*v0.OneOverW + beta*v1.Normal.Y()*v1.OneOverW + gamma*v2.Normal.Y()*v2.OneOverW) * w
+					nz := (alpha*v0.Normal.Z()*v0.OneOverW + beta*v1.Normal.Z()*v1.OneOverW + gamma*v2.Normal.Z()*v2.OneOverW) * w
+					normal := mgl32.Vec3{nx, ny, nz}
+
+					wx := (alpha*v0.WorldPos.X()*v0.OneOverW + beta*v1.WorldPos.X()*v1.OneOverW + gamma*v2.WorldPos.X()*v2.OneOverW) * w
+					wy := (alpha*v0.WorldPos.Y()*v0.OneOverW + beta*v1.WorldPos.Y()*v1.OneOverW + gamma*v2.WorldPos.Y()*v2.OneOverW) * w
+					wz := (alpha*v0.WorldPos.Z()*v0.OneOverW + beta*v1.WorldPos.Z()*v1.OneOverW + gamma*v2.WorldPos.Z()*v2.OneOverW) * w
+					worldPos := mgl32.Vec3{wx, wy, wz}
+
+					finalColor := color.RGBA{finalR, finalG, finalB, finalA}
+					finalColor = CalculateLighting(worldPos, normal, finalColor, lights, ambientLight)
+
+					pix[pixIdx] = finalColor.R
+					pix[pixIdx+1] = finalColor.G
+					pix[pixIdx+2] = finalColor.B
+					pix[pixIdx+3] = finalColor.A
 				}
-
-				// Interpolate Normal and WorldPos (perspective-correct)
-				nx := (alpha*v0.Normal.X()*v0.OneOverW + beta*v1.Normal.X()*v1.OneOverW + gamma*v2.Normal.X()*v2.OneOverW) * w
-				ny := (alpha*v0.Normal.Y()*v0.OneOverW + beta*v1.Normal.Y()*v1.OneOverW + gamma*v2.Normal.Y()*v2.OneOverW) * w
-				nz := (alpha*v0.Normal.Z()*v0.OneOverW + beta*v1.Normal.Z()*v1.OneOverW + gamma*v2.Normal.Z()*v2.OneOverW) * w
-				normal := mgl32.Vec3{nx, ny, nz}
-
-				wx := (alpha*v0.WorldPos.X()*v0.OneOverW + beta*v1.WorldPos.X()*v1.OneOverW + gamma*v2.WorldPos.X()*v2.OneOverW) * w
-				wy := (alpha*v0.WorldPos.Y()*v0.OneOverW + beta*v1.WorldPos.Y()*v1.OneOverW + gamma*v2.WorldPos.Y()*v2.OneOverW) * w
-				wz := (alpha*v0.WorldPos.Z()*v0.OneOverW + beta*v1.WorldPos.Z()*v1.OneOverW + gamma*v2.WorldPos.Z()*v2.OneOverW) * w
-				worldPos := mgl32.Vec3{wx, wy, wz}
-
-				// Calculate Lighting
-				finalColor = CalculateLighting(worldPos, normal, finalColor, lights, ambientLight)
-
-				fb.SetPixel(x, y, depth, finalColor)
 			}
+
+			alpha += dAlphaDx
+			beta += dBetaDx
+			gamma += dGammaDx
+			idx++
+			pixIdx += 4
 		}
+
+		alphaStart += dAlphaDy
+		betaStart += dBetaDy
+		gammaStart += dGammaDy
 	}
 }
 
