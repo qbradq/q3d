@@ -32,8 +32,17 @@ func (t *Texture) Sample(u, v float32) color.RGBA {
 	}
 
 	// Because image coordinates start at the top-left, we need to flip the V coordinate.
-	x := int(u * float32(width-1))
-	y := int((1 - v) * float32(height-1))
+	// Because image coordinates start at the top-left, we need to flip the V coordinate.
+	x := int(u * float32(width))
+	y := int((1 - v) * float32(height))
+
+	// Clamp to bounds (handle edge case where u=1.0 or v=0.0 resulting in index=width/height)
+	if x >= width {
+		x = width - 1
+	}
+	if y >= height {
+		y = height - 1
+	}
 
 	return t.RGBA.RGBAAt(x, y)
 }
